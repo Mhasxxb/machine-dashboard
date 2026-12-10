@@ -69,7 +69,7 @@
   </header>
   <section class="hosts" id="hosts"></section>
   <section class="charts" id="charts"></section>
-  <footer>Sampled every minute on the main laptop, published every 2 minutes. RAM is not pooled: each process can use only the RAM of the host it runs on.</footer>
+  <footer>Sampled every minute on the main laptop, published every 2 minutes. Load 8.0 means all 8 cores busy. Memory pressure is the share of the last 10 s that tasks waited for RAM. RAM is not pooled: each process can use only the RAM of the host it runs on.</footer>
 </main>
 <script>
 const OWNER = "Mhasxxb", REPO = "machine-dashboard";
@@ -80,10 +80,10 @@ const HOSTS = [{ key: "main", label: "main", color: "--series-main" },
 const CHARTS = [
   { key: "cpu",       title: "CPU",             unit: "% busy",                      tip: "%",   d: 1, max: 100 },
   { key: "mem_used",  title: "RAM used",        unit: "GiB",                         tip: "GiB", d: 1, maxFrom: "mem_total" },
-  { key: "load",      title: "Load average",    unit: "1-min; 8.0 = all 8 cores busy", tip: "",    d: 2 },
+  { key: "load",      title: "Load average",    unit: "1 min avg", tip: "",    d: 2 },
   { key: "swap_used", title: "Swap used",       unit: "GiB",                         tip: "GiB", d: 1, maxFrom: "swap_total" },
   { key: "temp",      title: "CPU temperature", unit: "°C",                          tip: "°C",  d: 0 },
-  { key: "psi",       title: "Memory pressure", unit: "% of time stalled, 10 s avg", tip: "%",   d: 2 },
+  { key: "psi",       title: "Memory pressure", unit: "% stalled", tip: "%",   d: 2 },
 ];
 let data = null, hours = 1, charts = {};
 const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
@@ -159,7 +159,7 @@ function renderCharts() {
       pointHoverBorderColor: css("--surface-1"), tension: 0.25, spanGaps: false,
     }));
     let max = c.max;
-    if (c.maxFrom) max = Math.max(...HOSTS.map(h => data.hosts[h.key]?.info?.[c.maxFrom] || 0)) || undefined;
+    if (c.maxFrom) max = Math.max(...HOSTS.map(h => data.hosts[h.key]?.info?.[c.maxFrom] || 0)) || undefined; if (max) max = Math.ceil(max);
     const opts = {
       responsive: true, maintainAspectRatio: false, animation: false, parsing: false, normalized: true,
       interaction: { mode: "index", intersect: false },
