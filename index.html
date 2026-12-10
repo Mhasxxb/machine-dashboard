@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Machine dashboard</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<style>
+  :root {
+    --surface-0: #f6f6f4; --surface-1: #ffffff; --border: #e3e3e0;
+    --text-primary: #191919; --text-secondary: #666666; --grid: #ececea;
+    --series-main: #257de0; --series-worker: #f47230;
+    --good: #0aac23; --warning: #b07800; --critical: #dc3c3d;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --surface-0: #111111; --surface-1: #191919; --border: #2c2c2c;
+      --text-primary: #efefef; --text-secondary: #9c9c9c; --grid: #262626;
+      --series-main: #338ced; --series-worker: #e76624;
+      --good: #0aac23; --warning: #fbb315; --critical: #eb6263;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+         background: var(--surface-0); color: var(--text-primary); }
+  main { max-width: 1200px; margin: 0 auto; padding: 20px 16px 40px; }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; margin-bottom: 16px; }
+  h1 { font-size: 20px; margin: 0; font-weight: 600; }
+  .fresh { font-size: 13px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border);
+           background: var(--surface-1); color: var(--text-secondary); }
+  .fresh.stale { color: var(--critical); border-color: var(--critical); font-weight: 600; }
+  .ranges { margin-left: auto; display: flex; gap: 4px; }
+  .ranges button { font: inherit; font-size: 13px; padding: 4px 12px; border-radius: 6px; cursor: pointer;
+                   border: 1px solid var(--border); background: var(--surface-1); color: var(--text-secondary); }
+  .ranges button[aria-pressed="true"] { color: var(--text-primary); border-color: var(--text-secondary); font-weight: 600; }
+  .hosts { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 12px; margin-bottom: 12px; }
+  .card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }
+  .host-head { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+  .swatch { width: 10px; height: 10px; border-radius: 3px; flex: none; }
+  .host-name { font-weight: 600; font-size: 15px; }
+  .status { margin-left: auto; font-size: 12px; font-weight: 600; display: inline-flex; align-items: center; gap: 4px; }
+  .status.up { color: var(--good); } .status.down { color: var(--critical); }
+  .host-sub { color: var(--text-secondary); font-size: 12px; margin-bottom: 10px; }
+  .tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px 12px; }
+  .tile .k { color: var(--text-secondary); font-size: 12px; }
+  .tile .v { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .tile .u { font-size: 12px; color: var(--text-secondary); font-weight: 400; }
+  .charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 12px; }
+  .chart-title { display: flex; align-items: baseline; gap: 8px; margin-bottom: 6px; }
+  .chart-title h2 { font-size: 14px; margin: 0; font-weight: 600; }
+  .chart-title span { color: var(--text-secondary); font-size: 12px; }
+  .legend { margin-left: auto; display: flex; gap: 12px; font-size: 12px; color: var(--text-secondary); }
+  .legend i { display: inline-block; width: 14px; height: 2px; vertical-align: middle; margin-right: 4px; border-radius: 1px; }
+  .chart-box { position: relative; height: 190px; }
+  .err { color: var(--critical); }
+  footer { margin-top: 18px; color: var(--text-secondary); font-size: 12px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Machine dashboard</h1>
+    <span id="fresh" class="fresh">loading…</span>
+    <div class="ranges" role="group" aria-label="Time range">
+      <button data-h="1" aria-pressed="true">1h</button>
+      <button data-h="6" aria-pressed="false">6h</button>
+      <button data-h="24" aria-pressed="false">24h</button>
+    </div>
+  </header>
+  <section class="hosts" id="hosts"></section>
+  <section class="charts" id="charts"></section>
+  <footer>Sampled every minute on the main laptop, published every 2 minutes. RAM is not pooled: each process can use only the RAM of the host it runs on.</footer>
+</main>
+<script>
+const OWNER = "Mhasxxb", REPO = "machine-dashboard";
+const API = `https://api.github.com/repos/${OWNER}/${REPO}/contents/metrics.json?ref=data`;
+const RAW = `https://raw.githubusercontent.com/${OWNER}/${REPO}/data/metrics.json`;
+const HOSTS = [{ key: "main", label: "main", color: "--series-main" },
+               { key: "worker", label: "worker", color: "--series-worker" }];
+const CHARTS = [
+  { key: "cpu",       title: "CPU",             unit: "% busy",                      tip: "%",   d: 1, max: 100 },
+  { key: "mem_used",  title: "RAM used",        unit: "GiB",                         tip: "GiB", d: 1, maxFrom: "mem_total" },
+  { key: "load",      title: "Load average",    unit: "1-min; 8.0 = all 8 cores busy", tip: "",    d: 2 },
+  { key: "swap_used", title: "Swap used",       unit: "GiB",                         tip: "GiB", d: 1, maxFrom: "swap_total" },
+  { key: "temp",      title: "CPU temperature", unit: "°C",                          tip: "°C",  d: 0 },
+  { key: "psi",       title: "Memory pressure", unit: "% of time stalled, 10 s avg", tip: "%",   d: 2 },
+];
+let data = null, hours = 1, charts = {};
+const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const fmt = (v, d = 1) => v == null || isNaN(v) ? "–" : Number(v).toFixed(d);
+const hhmm = t => new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+const ago = s => s < 90 ? `${Math.round(s)} s` : s < 5400 ? `${Math.round(s / 60)} min` : `${(s / 3600).toFixed(1)} h`;
+const dur = s => { if (s == null) return "–"; const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600);
+                   return d ? `${d}d ${h}h` : `${h}h ${Math.floor(s % 3600 / 60)}m`; };
+const last = arr => { for (let i = arr.length - 1; i >= 0; i--) if (arr[i] != null) return arr[i]; return null; };
+
+async function load() {
+  try {
+    let r = await fetch(API, { headers: { Accept: "application/vnd.github.raw+json" }, cache: "no-store" });
+    if (!r.ok) r = await fetch(RAW + "?t=" + Date.now(), { cache: "no-store" });
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    data = await r.json();
+    render();
+  } catch (e) {
+    document.getElementById("fresh").innerHTML = `<span class="err">Could not load data: ${e.message}</span>`;
+  }
+}
+
+function renderFresh() {
+  if (!data) return;
+  const age = Date.now() / 1000 - data.updated, el = document.getElementById("fresh");
+  el.textContent = `${age > 600 ? "⚠ Stale — " : ""}updated ${ago(age)} ago (${hhmm(data.updated)})`;
+  el.classList.toggle("stale", age > 600);
+}
+
+function renderHosts() {
+  const now = data.updated;
+  document.getElementById("hosts").innerHTML = HOSTS.map(h => {
+    const host = data.hosts[h.key] || { series: {}, info: {} }, s = host.series, i = host.info || {};
+    const up = host.last_seen && now - host.last_seen < 180;
+    const v = k => last(s[k] || []);
+    const cur = k => up ? (s[k] || [])[ (s[k] || []).length - 1 ] : null;
+    return `<div class="card">
+      <div class="host-head"><span class="swatch" style="background:${css(h.color)}"></span>
+        <span class="host-name">${h.label}</span>
+        <span class="status ${up ? "up" : "down"}">${up ? "● online" : "✕ offline" + (host.last_seen ? `, last seen ${ago(now - host.last_seen)} ago` : "")}</span></div>
+      <div class="host-sub">${i.cores || "?"} cores · ${i.model || ""} · ${i.os || ""} · up ${dur(i.uptime)}</div>
+      <div class="tiles">
+        <div class="tile"><div class="k">CPU</div><div class="v">${fmt(cur("cpu"), 0)}<span class="u"> %</span></div></div>
+        <div class="tile"><div class="k">RAM used</div><div class="v">${fmt(cur("mem_used"))}<span class="u"> / ${fmt(i.mem_total, 0)} GiB</span></div></div>
+        <div class="tile"><div class="k">Swap used</div><div class="v">${fmt(cur("swap_used"))}<span class="u"> / ${fmt(i.swap_total, 0)} GiB</span></div></div>
+        <div class="tile"><div class="k">Disk free</div><div class="v">${fmt(i.disk_free, 0)}<span class="u"> / ${fmt(i.disk_total, 0)} GB</span></div></div>
+        <div class="tile"><div class="k">Load (1 min)</div><div class="v">${fmt(cur("load"), 2)}</div></div>
+        <div class="tile"><div class="k">CPU temp</div><div class="v">${fmt(cur("temp"), 0)}<span class="u"> °C</span></div></div>
+        <div class="tile"><div class="k">Mem pressure</div><div class="v">${fmt(cur("psi"), 2)}<span class="u"> %</span></div></div>
+        <div class="tile"><div class="k">RAM free</div><div class="v">${up ? fmt(i.mem_total - cur("mem_used")) : "–"}<span class="u"> GiB</span></div></div>
+      </div></div>`;
+  }).join("");
+}
+
+function renderCharts() {
+  const wrap = document.getElementById("charts");
+  if (!wrap.children.length) {
+    wrap.innerHTML = CHARTS.map(c => `<div class="card"><div class="chart-title"><h2>${c.title}</h2><span>${c.unit}</span>
+      <div class="legend">${HOSTS.map(h => `<span><i style="background:var(${h.color})"></i>${h.label}</span>`).join("")}</div></div>
+      <div class="chart-box"><canvas id="c-${c.key}" role="img" aria-label="${c.title} over time for main and worker"></canvas></div></div>`).join("");
+  }
+  const start = data.updated - hours * 3600;
+  const idx = data.t.findIndex(t => t >= start), from = idx < 0 ? data.t.length : idx;
+  const t = data.t.slice(from);
+  Chart.defaults.font.family = getComputedStyle(document.body).fontFamily;
+  Chart.defaults.color = css("--text-secondary");
+  for (const c of CHARTS) {
+    const datasets = HOSTS.map(h => ({
+      label: h.label,
+      data: t.map((x, i) => ({ x, y: ((data.hosts[h.key] || {}).series?.[c.key] || [])[from + i] ?? null })),
+      borderColor: css(h.color), backgroundColor: css(h.color),
+      borderWidth: 2, pointRadius: 0, pointHoverRadius: 4, pointHoverBorderWidth: 2,
+      pointHoverBorderColor: css("--surface-1"), tension: 0.25, spanGaps: false,
+    }));
+    let max = c.max;
+    if (c.maxFrom) max = Math.max(...HOSTS.map(h => data.hosts[h.key]?.info?.[c.maxFrom] || 0)) || undefined;
+    const opts = {
+      responsive: true, maintainAspectRatio: false, animation: false, parsing: false, normalized: true,
+      interaction: { mode: "index", intersect: false },
+      plugins: { legend: { display: false },
+        tooltip: { callbacks: { title: it => it.length ? hhmm(it[0].parsed.x) : "",
+                                label: it => ` ${it.dataset.label}: ${it.parsed.y == null ? "no data" : fmt(it.parsed.y, c.d) + " " + c.tip}` } } },
+      scales: {
+        x: { type: "linear", min: start, max: data.updated, grid: { display: false },
+             border: { color: css("--border") },
+             ticks: { maxTicksLimit: 6, callback: v => hhmm(v), maxRotation: 0 } },
+        y: { beginAtZero: true, max, grid: { color: css("--grid") }, border: { display: false },
+             ticks: { maxTicksLimit: 5 } },
+      },
+    };
+    if (charts[c.key]) { charts[c.key].data.datasets = datasets; charts[c.key].options = opts; charts[c.key].update(); }
+    else charts[c.key] = new Chart(document.getElementById("c-" + c.key), { type: "line", data: { datasets }, options: opts });
+  }
+}
+
+function render() { renderFresh(); renderHosts(); renderCharts(); }
+
+document.querySelectorAll(".ranges button").forEach(b => b.addEventListener("click", () => {
+  hours = +b.dataset.h;
+  document.querySelectorAll(".ranges button").forEach(x => x.setAttribute("aria-pressed", x === b));
+  if (data) renderCharts();
+}));
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
+  Object.values(charts).forEach(ch => ch.destroy()); charts = {};
+  document.getElementById("charts").innerHTML = ""; if (data) render();
+});
+load();
+setInterval(load, 120000);
+setInterval(renderFresh, 15000);
+</script>
+</body>
+</html>
